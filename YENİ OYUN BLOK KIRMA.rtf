@@ -1,0 +1,282 @@
+{\rtf1\ansi\deff0\nouicompat{\fonttbl{\f0\fnil\fcharset0 Calibri;}{\f1\fnil\fcharset238 Calibri;}}
+{\*\generator Riched20 10.0.19041}\viewkind4\uc1 
+\pard\sa200\sl276\slmult1\f0\fs22\lang31 #include <Wire.h>\par
+#include <Adafruit_GFX.h>\par
+#include <Adafruit_SH1106.h> \par
+#include <EEPROM.h>\par
+\par
+#define SCREEN_WIDTH 128\par
+#define SCREEN_HEIGHT 64\par
+#define OLED_RESET -1\par
+Adafruit_SH1106 display(OLED_RESET);\par
+\par
+#define JOY_X A0\par
+#define JOY_Y A1\par
+#define JOY_BTN 2\par
+#define BUZZER 8\par
+\par
+const int EEPROM_VOL_ADDR = 10; \par
+\par
+// Oyun de\f1\u287?i\'bakenleri\par
+bool isPaused = false;\par
+int volume = 3; // Ba\'balang\u305?\f0\lang1033\'e7 her zaman III\par
+int paddleX = 40, paddleW = 42;\par
+const int paddleY = 50; \par
+const int paddleH = 4;\par
+\par
+float ballX, ballY, ballDX, ballDY;\par
+float currentSpeed = 2.0f; \par
+const int ballRadius = 2;\par
+\par
+#define BRICK_ROWS 4\par
+#define BRICK_COLS 10 \par
+bool bricks[BRICK_ROWS][BRICK_COLS];\par
+const int brickW = 10; \par
+const int brickH = 4;  \par
+\par
+int level = 1;\par
+int difficultyMode = 1; \par
+bool gameOver = false;\par
+bool gameWin = false;\par
+bool soundPlayed = false;\par
+int remainingBricks = 0;\par
+long score = 0;\par
+\par
+// ---------- Geli\f1\'batirilmi\'ba Ses \'aaiddeti Fonksiyonu ----------\par
+void playTone(int frequency, int duration) \{\par
+  if (volume == 0) return;\par
+\par
+  long period = 1000000L / frequency; \par
+  long pulseTime = 0;\par
+\par
+  // Ses kademeleri aras\u305?ndaki fark\u305? \f0\'e7ok daha net yapt\f1\u305?k\par
+  if (volume == 1) pulseTime = period / 20;    // I (\f0\'c7ok k\f1\u305?s\u305?k, ince t\u305?k sesi gibi)\par
+  else if (volume == 2) pulseTime = period / 5; // II (Orta seviye g\f0\'fcrl\'fck)\par
+  else if (volume == 3) pulseTime = period / 2; // III (Tam g\'fcrl\'fck, en y\'fcksek ses)\par
+\par
+  long startTime = millis();\par
+  while (millis() - startTime < duration) \{\par
+    digitalWrite(BUZZER, HIGH);\par
+    delayMicroseconds(pulseTime);\par
+    digitalWrite(BUZZER, LOW);\par
+    delayMicroseconds(period - pulseTime);\par
+  \}\par
+\}\par
+\par
+void saveVolume() \{\par
+  EEPROM.update(EEPROM_VOL_ADDR, volume);\par
+\}\par
+\par
+int readJoystick(int pin) \{\par
+  long sum = 0;\par
+  for(int i = 0; i < 5; i++) sum += analogRead(pin);\par
+  return sum / 5;\par
+\}\par
+\par
+bool buttonPressed() \{\par
+  if (digitalRead(JOY_BTN) == LOW) \{\par
+    delay(50); \par
+    if (digitalRead(JOY_BTN) == LOW) \{\par
+      while (digitalRead(JOY_BTN) == LOW); \par
+      return true;\par
+    \}\par
+  \}\par
+  return false;\par
+\}\par
+\par
+void drawCenteredText(const char *s, int y, int size) \{\par
+  int w = strlen(s) * 6 * size;\par
+  int x = (SCREEN_WIDTH - w) / 2;\par
+  display.setTextSize(size);\par
+  display.setCursor(x, y);\par
+  display.print(s);\par
+\}\par
+\par
+void setupBricks(int rows) \{\par
+  remainingBricks = 0;\par
+  int targetRows = (rows > BRICK_ROWS) ? BRICK_ROWS : rows;\par
+  for (int r = 0; r < BRICK_ROWS; r++) \{\par
+    for (int c = 0; c < BRICK_COLS; c++) \{\par
+      if (r < targetRows) \{\par
+        bricks[r][c] = (random(0, 10) > 2); \par
+        if (bricks[r][c]) remainingBricks++;\par
+      \} else \{\par
+        bricks[r][c] = false;\par
+      \}\par
+    \}\par
+  \}\par
+  if (remainingBricks == 0) setupBricks(rows);\par
+\}\par
+\par
+void initLevel(int lvl) \{\par
+  level = lvl;\par
+  gameOver = false; gameWin = false; soundPlayed = false; isPaused = false;\par
+  ballX = SCREEN_WIDTH / 2; ballY = 30; \par
+  float baseSpeed; int basePaddleW; int brickRows;\par
+  if (difficultyMode == 1) \{ baseSpeed = 2.0f + (lvl * 0.1f); basePaddleW = 45 - (lvl * 2); brickRows = 2 + (lvl / 2); \} \par
+  else if (difficultyMode == 2) \{ baseSpeed = 2.5f + (lvl * 0.2f); basePaddleW = 35 - (lvl * 2); brickRows = 3 + (lvl / 2); \} \par
+  else \{ baseSpeed = 3.0f + (lvl * 0.3f); basePaddleW = 25 - (lvl * 1); brickRows = 4; \}\par
+  currentSpeed = baseSpeed; paddleW = max(15, basePaddleW);\par
+  setupBricks(brickRows);\par
+  ballDX = currentSpeed / 1.5; ballDY = currentSpeed; \par
+  paddleX = (SCREEN_WIDTH - paddleW) / 2;\par
+\}\par
+\par
+void displayVolume(int x, int y) \{\par
+  display.setCursor(x, y);\par
+  if (volume == 0) display.print("KAPALI");\par
+  else if (volume == 1) display.print("I");\par
+  else if (volume == 2) display.print("II");\par
+  else if (volume == 3) display.print("III");\par
+\}\par
+\par
+void showMenu() \{\par
+  int selection = 1;\par
+  bool moved = false;\par
+  score = 0; \par
+  while (true) \{\par
+    display.clearDisplay();\par
+    display.setTextColor(WHITE);\par
+    drawCenteredText("ANA MENU", 5, 1);\par
+    display.setCursor(20, 20); display.print(selection == 1 ? "> -KOLAY-" : "  KOLAY");\par
+    display.setCursor(20, 30); display.print(selection == 2 ? "> -ORTA-" : "  ORTA");\par
+    display.setCursor(20, 40); display.print(selection == 3 ? "> -ZOR-" : "  ZOR");\par
+    display.setCursor(20, 50); \par
+    if (selection == 4) display.print("> SES: "); else display.print("  SES: ");\par
+    displayVolume(display.getCursorX(), 50);\par
+\par
+    display.display();\par
+    int valY = readJoystick(JOY_Y); \par
+    if (valY > 800 && !moved) \{ selection++; if (selection > 4) selection = 1; moved = true; playTone(1800, 20); \}\par
+    else if (valY < 300 && !moved) \{ selection--; if (selection < 1) selection = 4; moved = true; playTone(1800, 20); \}\par
+    else if (valY >= 400 && valY <= 600) moved = false;\par
+    if (buttonPressed()) \{\par
+      if (selection <= 3) \{ difficultyMode = selection; playTone(2600, 100); initLevel(1); return; \}\par
+      else \{ \par
+        volume++; if (volume > 3) volume = 0; \par
+        saveVolume(); \par
+        playTone(1800, 50); \par
+      \}\par
+    \}\par
+  \}\par
+\}\par
+\par
+void handlePause() \{\par
+  int pauseSelection = 1; bool moved = false;\par
+  playTone(2200, 30);\par
+  while (isPaused) \{\par
+    display.clearDisplay();\par
+    drawCenteredText("- DURAKLATILDI -", 5, 1);\par
+    display.setCursor(15, 20); display.print(pauseSelection == 1 ? "> -DEVAM-" : "  DEVAM");\par
+    display.setCursor(15, 30); display.print(pauseSelection == 2 ? "> -TEKRAR-" : "  TEKRAR");\par
+    display.setCursor(15, 40);\par
+    if (pauseSelection == 3) display.print("> SES: "); else display.print("  SES: ");\par
+    displayVolume(display.getCursorX(), 40);\par
+    display.setCursor(15, 50); display.print(pauseSelection == 4 ? "> -CIKIS-" : "  CIKIS");\par
+    display.display();\par
+    int valY = readJoystick(JOY_Y);\par
+    if (valY > 800 && !moved) \{ pauseSelection++; if (pauseSelection > 4) pauseSelection = 1; moved = true; playTone(1800, 20); \}\par
+    else if (valY < 300 && !moved) \{ pauseSelection--; if (pauseSelection < 1) pauseSelection = 4; moved = true; playTone(1800, 20); \}\par
+    else if (valY >= 400 && valY <= 600) moved = false;\par
+    if (buttonPressed()) \{\par
+      if (pauseSelection == 1) isPaused = false;\par
+      else if (pauseSelection == 2) \{ initLevel(level); isPaused = false; \}\par
+      else if (pauseSelection == 3) \{ \par
+        volume++; if (volume > 3) volume = 0; \par
+        saveVolume(); \par
+        playTone(1800, 50); \par
+      \}\par
+      else \{ isPaused = false; showMenu(); return; \}\par
+    \}\par
+  \}\par
+\}\par
+\par
+void setup() \{\par
+  pinMode(JOY_BTN, INPUT_PULLUP);\par
+  pinMode(BUZZER, OUTPUT);\par
+  \par
+  volume = 3; // Her zaman III kademesiyle ba\f1\'balar\par
+  saveVolume(); \par
+\par
+  display.begin(SH1106_SWITCHCAPVCC, 0x3C);\par
+  display.clearDisplay();\par
+  randomSeed(analogRead(A2)); \par
+  showMenu();\par
+\}\par
+\par
+void loop() \{\par
+  if (buttonPressed()) \{ isPaused = true; handlePause(); \}\par
+\par
+  if (gameWin) \{\par
+    display.clearDisplay(); drawCenteredText("TEBRIKLER!", 15, 1);\par
+    char lvlBuf[15]; sprintf(lvlBuf, "LEVEL %d BITTI", level);\par
+    drawCenteredText(lvlBuf, 30, 1);\par
+    display.setCursor(25, 50); display.print("BUTON: SONRAKI");\par
+    display.display();\par
+    if (!soundPlayed) \{ playTone(2600, 100); delay(50); playTone(3000, 100); soundPlayed = true; \}\par
+    if (buttonPressed()) initLevel(level + 1);\par
+    return;\par
+  \}\par
+\par
+  if (gameOver) \{\par
+    display.clearDisplay(); drawCenteredText("GAME OVER", 5, 1); \par
+    display.setCursor(40, 25); display.print("SKOR: "); display.print(score);\par
+    display.setCursor(25, 50); display.print("BUTON: MENU");\par
+    display.display();\par
+    if (!soundPlayed) \{ playTone(800, 200); soundPlayed = true; \}\par
+    if (buttonPressed()) showMenu();\par
+    return;\par
+  \}\par
+\par
+  int joyX = readJoystick(JOY_X);\par
+  int moveSpeed = map(joyX, 0, 1023, -7, 7); \par
+  if (abs(moveSpeed) > 1) paddleX += moveSpeed;\par
+  paddleX = constrain(paddleX, 0, SCREEN_WIDTH - paddleW);\par
+\par
+  ballX += ballDX; ballY += ballDY;\par
+\par
+  if (ballX <= 0 || ballX >= SCREEN_WIDTH - ballRadius*2) \{ ballDX = -ballDX; playTone(1200, 5); \}\par
+  if (ballY <= 0) \{ ballDY = -ballDY; playTone(1200, 5); \}\par
+\par
+  if (ballDY > 0 && ballY + ballRadius*2 >= paddleY && ballY <= paddleY + paddleH) \{\par
+    if (ballX + ballRadius*2 >= paddleX && ballX <= paddleX + paddleW) \{\par
+      float hitPos = ((ballX + ballRadius - paddleX) / (float)paddleW) - 0.5f; \par
+      ballDX = hitPos * currentSpeed * 2.0f;\par
+      ballDY = -abs(ballDY); ballY = paddleY - ballRadius*2; \par
+      playTone(2000, 10);\par
+    \}\par
+  \}\par
+\par
+  bool hit = false;\par
+  for (int r = 0; r < BRICK_ROWS && !hit; r++) \{\par
+    for (int c = 0; c < BRICK_COLS && !hit; c++) \{\par
+      if (bricks[r][c]) \{\par
+        int bx = c * (brickW + 2) + 4; int by = r * (brickH + 2) + 10;\par
+        if (ballX + ballRadius*2 >= bx && ballX <= bx + brickW && ballY + ballRadius*2 >= by && ballY <= by + brickH) \{\par
+          bricks[r][c] = false; remainingBricks--;\par
+          score += (10 * difficultyMode);\par
+          ballDY = -ballDY; hit = true;\par
+          playTone(2500, 10);\par
+          if (remainingBricks <= 0) gameWin = true;\par
+        \}\par
+      \}\par
+    \}\par
+  \}\par
+\par
+  if (ballY > SCREEN_HEIGHT) gameOver = true;\par
+\par
+  display.clearDisplay();\par
+  for (int r = 0; r < BRICK_ROWS; r++) \{\par
+    for (int c = 0; c < BRICK_COLS; c++) \{\par
+      if (bricks[r][c]) display.fillRect(c * (brickW + 2) + 4, r * (brickH + 2) + 10, brickW, brickH, WHITE);\par
+    \}\par
+  \}\par
+  display.setCursor(0, 56); display.print("S:"); display.print(score);\par
+  display.setCursor(45, 56); display.print("L:"); display.print(level);\par
+  display.setCursor(85, 56); display.print(difficultyMode == 1 ? "KLY" : (difficultyMode == 2 ? "ORT" : "ZOR"));\par
+  display.fillRect(paddleX, paddleY, paddleW, paddleH, WHITE);\par
+  display.fillCircle((int)ballX + ballRadius, (int)ballY + ballRadius, ballRadius, WHITE);\par
+  display.display();\par
+\}\f0\lang31\par
+}
+ 
